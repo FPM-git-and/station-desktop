@@ -2,7 +2,7 @@ name: Release the Windows app
 # Builds the installer and publishes it as a GitHub release. Installed apps find it and update
 # themselves. To ship a new app version, raise "version" in package.json and push.
 on:
-  push: { branches: [main], paths: [package.json] }
+  push: { branches: [main], paths: [package.json, .github/workflows/release.yml] }
   workflow_dispatch:
 permissions: { contents: write }
 jobs:
@@ -13,5 +13,15 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npm run release
+      # Make the release first, so the uploads below all land in it. Skips a version already out.
+      - name: Create the release
+        id: rel
+        shell: bash
+        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          if gh release view "$v" >/dev/null 2>&1; then echo "skip=1" >> "$GITHUB_OUTPUT"; echo "$v is already released"; exit 0; fi
+          gh release create "$v" --title "The Station $v" --notes "Installed apps update to this version on their own."
+      - if: steps.rel.outputs.skip != '1'
+        run: npm run release
         env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
