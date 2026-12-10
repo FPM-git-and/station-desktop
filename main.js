@@ -349,8 +349,16 @@ handle('screen.getAllDisplays', () => {
 
 handle('notification.show', function (o = {}) {
   if (!this.main || !Notification.isSupported()) return false
-  const n = new Notification({ title: o.title || 'The Station', body: String(o.body || ''), icon: ICON, silent: !!o.silent })
+  const n = new Notification({
+    title: o.title || 'The Station', body: String(o.body || ''), icon: ICON, silent: !!o.silent,
+    // Chat messages can be answered straight from the Windows notification.
+    ...(o.replyId ? { hasReply: true, replyPlaceholder: String(o.replyPlaceholder || 'Reply') } : {}),
+  })
   n.on('click', showWin)
+  if (o.replyId) n.on('reply', (e, legacy) => {
+    const text = String((e && e.reply) || legacy || '').slice(0, 4000)
+    if (text.trim()) send('desk:reply', o.replyId, text)
+  })
   n.show()
   return true
 })

@@ -27,6 +27,12 @@ if (location.origin === new URL(SITE).origin) {
     const fn = cbs.get(id)
     if (fn) fn()
   })
+  // Replies typed into a Windows notification.
+  const replies = new Map()
+  ipcRenderer.on('desk:reply', (_e, id, text) => {
+    const fn = replies.get(id)
+    if (fn) { replies.delete(id); fn(String(text)) }
+  })
 
   // A small red count on the taskbar icon.
   function badge(text) {
@@ -69,7 +75,18 @@ if (location.origin === new URL(SITE).origin) {
       request: async (list) => granted(list),
       manage: async () => {},
     },
-    notification: { show: (o) => call('notification.show', o) },
+    notification: {
+      show: (o = {}) => {
+        const { onReply, ...rest } = o
+        let replyId = ''
+        if (typeof onReply === 'function') {
+          replyId = 'r' + ++n
+          replies.set(replyId, onReply)
+          if (replies.size > 50) replies.delete(replies.keys().next().value)
+        }
+        return call('notification.show', { ...rest, replyId })
+      },
+    },
     tray: {
       set: (o = {}) => {
         for (const id of trayIds) cbs.delete(id)
