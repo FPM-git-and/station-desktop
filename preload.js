@@ -52,6 +52,9 @@ if (location.origin === new URL(SITE).origin) {
     window: {
       show: () => call('window.show'),
       hide: () => call('window.hide'),
+      close: () => call('window.close'),
+      focusMain: () => call('window.focusMain'),
+      openChat: () => call('window.openChat'),
       minimize: () => call('window.minimize'),
       getBounds: () => call('window.getBounds'),
       setBounds: (b) => call('window.setBounds', b),

@@ -82,7 +82,7 @@ const OFFLINE = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype ht
 <div style="text-align:center"><h2 style="margin:0 0 8px">The Station can't connect</h2>
 <p style="opacity:.75;margin:0">Check your internet connection. Trying again every few seconds.</p></div></body>`)}`
 
-function createWindow(opts, bounds, show = true) {
+function createWindow(opts, bounds, show = true, url = START) {
   const transparent = !!opts.transparent
   const w = new BrowserWindow({
     ...(bounds || onScreen(state.bounds) || defaultBounds()),
@@ -117,7 +117,7 @@ function createWindow(opts, bounds, show = true) {
     }
   })
 
-  // Closing the window keeps The Station running in the tray, like Teams.
+  // Closing the main window keeps The Station running in the tray, like Teams. The pop-out chat closes.
   w.on('close', (e) => {
     if (quitting || w !== win) return
     e.preventDefault()
@@ -146,11 +146,34 @@ function createWindow(opts, bounds, show = true) {
   w.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => {
     if (!isMain || code === -3 || !isStation(url)) return
     w.loadURL(OFFLINE)
-    setTimeout(() => !w.isDestroyed() && w.loadURL(START), 8000)
+    setTimeout(() => !w.isDestroyed() && w.loadURL(url), 8000)
   })
 
-  w.loadURL(START)
+  w.loadURL(url)
   return w
+}
+
+// ---------------------------------------------------------------- pop-out chat
+// The chat opens in a second window, so The Station stays open beside it.
+const CHAT_OPTS = { frame: false, minWidth: 340, minHeight: 420 }
+let chatWin = null
+function openChat() {
+  if (chatWin && !chatWin.isDestroyed()) {
+    chatWin.show()
+    chatWin.focus()
+    return
+  }
+  const a = screen.getDisplayMatching(win ? win.getBounds() : screen.getPrimaryDisplay().bounds).workArea
+  const b = onScreen(state.chatBounds) || { x: a.x + a.width - 440 - 16, y: a.y + a.height - 680 - 16, width: 440, height: 680 }
+  const pinned = state.chatPin !== false
+  const w = createWindow({ ...CHAT_OPTS, alwaysOnTop: pinned }, b, true, START + '?pop=chat')
+  const keep = () => !w.isDestroyed() && saveState({ chatBounds: w.getBounds() })
+  w.on('moved', keep)
+  w.on('resized', keep)
+  w.on('closed', () => {
+    if (chatWin === w) chatWin = null
+  })
+  chatWin = w
 }
 
 function showWin() {
@@ -165,7 +188,13 @@ function showWin() {
 
 // Frame and see-through can only be set when a window is made, so changing them swaps the window
 // for a new one at the same place. The page expects that and calls this again on its next load.
-function setOptions(o) {
+function setOptions(o, w) {
+  if (w !== win) {
+    // The pop-out chat only changes whether it stays in front.
+    w.setAlwaysOnTop(!!o.alwaysOnTop, 'floating')
+    saveState({ chatPin: !!o.alwaysOnTop })
+    return { applied: 'now', reloading: false }
+  }
   const cur = winOpts
   winOpts = { ...o }
   saveState({ opts: winOpts })
@@ -188,10 +217,10 @@ function setOptions(o) {
   return { applied: 'now', reloading: false }
 }
 
-function place(o = {}) {
-  const b = win.getBounds()
+function place(o = {}, w = win) {
+  const b = w.getBounds()
   const a = screen.getDisplayMatching(b).workArea
-  const [minW, minH] = win.getMinimumSize()
+  const [minW, minH] = w.getMinimumSize()
   const width = Math.max(o.width || b.width, minW)
   const height = Math.max(o.height || b.height, minH)
   const m = o.margin || 0
@@ -202,8 +231,8 @@ function place(o = {}) {
   if (anchor.includes('left')) x = a.x + m
   if (anchor.includes('bottom')) y = a.y + a.height - height - m
   if (anchor.includes('top')) y = a.y + m
-  win.setBounds({ x, y, width, height })
-  return win.getBounds()
+  w.setBounds({ x, y, width, height })
+  return w.getBounds()
 }
 
 // ---------------------------------------------------------------- files
@@ -258,28 +287,55 @@ function quit() {
 function handle(name, fn) {
   ipcMain.handle('desk:' + name, async (e, ...args) => {
     if (!e.senderFrame || !isStation(e.senderFrame.url)) throw new Error('not-allowed')
+    const w = BrowserWindow.fromWebContents(e.sender)
+    if (!w || w.isDestroyed()) return { ok: false, message: 'window-closed' }
     try {
-      return { ok: true, value: await fn(...args) }
+      return { ok: true, value: await fn.call({ w, main: w === win }, ...args) }
     } catch (err) {
       return { ok: false, message: String((err && err.message) || err), code: err && err.code }
     }
   })
 }
 
-handle('window.show', () => showWin())
-handle('window.hide', () => win.hide())
-handle('window.minimize', () => win.minimize())
-handle('window.getBounds', () => win.getBounds())
-handle('window.setBounds', (b) => {
+// Window calls act on the window that asked. Tray, notifications, the shortcut and the taskbar
+// count belong to the main window, so a pop-out chat does not repeat them.
+handle('window.show', function () {
+  if (this.main) return showWin()
+  this.w.show()
+  this.w.focus()
+})
+handle('window.hide', function () {
+  this.w.hide()
+})
+handle('window.close', function () {
+  if (this.main) this.w.hide()
+  else this.w.close()
+})
+handle('window.focusMain', () => showWin())
+handle('window.openChat', () => openChat())
+handle('window.minimize', function () {
+  this.w.minimize()
+})
+handle('window.getBounds', function () {
+  return this.w.getBounds()
+})
+handle('window.setBounds', function (b) {
+  const win = this.w
   const cur = win.getBounds()
   const nb = { ...cur }
   for (const k of ['x', 'y', 'width', 'height']) if (Number.isFinite(b && b[k])) nb[k] = Math.round(b[k])
   win.setBounds(nb)
   return win.getBounds()
 })
-handle('window.place', (o) => place(o))
-handle('window.setOptions', (o) => setOptions(o || {}))
-handle('window.setIgnoreMouseEvents', (ignore, o) => win.setIgnoreMouseEvents(!!ignore, o && o.forward ? { forward: true } : undefined))
+handle('window.place', function (o) {
+  return place(o, this.w)
+})
+handle('window.setOptions', function (o) {
+  return setOptions(o || {}, this.w)
+})
+handle('window.setIgnoreMouseEvents', function (ignore, o) {
+  this.w.setIgnoreMouseEvents(!!ignore, o && o.forward ? { forward: true } : undefined)
+})
 
 handle('screen.getAllDisplays', () => {
   const p = screen.getPrimaryDisplay()
@@ -291,15 +347,16 @@ handle('screen.getAllDisplays', () => {
   }))
 })
 
-handle('notification.show', (o = {}) => {
-  if (!Notification.isSupported()) return false
+handle('notification.show', function (o = {}) {
+  if (!this.main || !Notification.isSupported()) return false
   const n = new Notification({ title: o.title || 'The Station', body: String(o.body || ''), icon: ICON, silent: !!o.silent })
   n.on('click', showWin)
   n.show()
   return true
 })
 
-handle('tray.set', (o = {}) => {
+handle('tray.set', function (o = {}) {
+  if (!this.main) return false
   ensureTray()
   if (o.icon) {
     const img = nativeImage.createFromDataURL(o.icon)
@@ -310,18 +367,21 @@ handle('tray.set', (o = {}) => {
   return true
 })
 
-handle('globalShortcut.register', (accel, id) => {
+handle('globalShortcut.register', function (accel, id) {
+  if (!this.main) return false
   globalShortcut.unregister(accel)
   if (!globalShortcut.register(accel, () => send('desk:cb', id))) throw new Error('That shortcut is taken by another app.')
   return true
 })
 
 handle('app.quit', () => quit())
-handle('app.setIcon', (dataUrl) => {
+handle('app.setIcon', function (dataUrl) {
+  if (!this.main) return
   const img = nativeImage.createFromDataURL(String(dataUrl || ''))
   if (!img.isEmpty()) win.setIcon(img)
 })
-handle('app.setBadge', (text, dataUrl) => {
+handle('app.setBadge', function (text, dataUrl) {
+  if (!this.main) return
   const img = dataUrl ? nativeImage.createFromDataURL(dataUrl) : null
   win.setOverlayIcon(text && img && !img.isEmpty() ? img : null, text ? `${text} waiting for you` : '')
 })
