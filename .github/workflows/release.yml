@@ -1,0 +1,17 @@
+name: Release the Windows app
+# Builds the installer and publishes it as a GitHub release. Installed apps find it and update
+# themselves. To ship a new app version, raise "version" in package.json and push.
+on:
+  push: { branches: [main], paths: [package.json] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run release
+        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }

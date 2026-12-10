@@ -1,0 +1,97 @@
+// Gives the Station page the same desktop calls it had in Claude's desktop app, as
+// window.stationDesktop. The page's runtime (src/runtime/shim.ts) returns it for claude.use('desktop').
+const { contextBridge, ipcRenderer } = require('electron')
+const { SITE } = { SITE: process.env.STATION_SITE || 'https://blue-plant-0c37af110.3.azurestaticapps.net' }
+
+if (location.origin === new URL(SITE).origin) {
+  const call = async (name, ...args) => {
+    const r = await ipcRenderer.invoke('desk:' + name, ...args)
+    if (!r.ok) {
+      const e = new Error(r.message)
+      if (r.code) e.code = r.code
+      throw e
+    }
+    return r.value
+  }
+
+  // Tray menu items and shortcuts carry callbacks; the app sends back which one to run.
+  const cbs = new Map()
+  let n = 0
+  let trayIds = []
+  const keep = (fn) => {
+    const id = 'cb' + ++n
+    cbs.set(id, fn)
+    return id
+  }
+  ipcRenderer.on('desk:cb', (_e, id) => {
+    const fn = cbs.get(id)
+    if (fn) fn()
+  })
+
+  // A small red count on the taskbar icon.
+  function badge(text) {
+    const c = document.createElement('canvas')
+    c.width = c.height = 32
+    const g = c.getContext('2d')
+    g.fillStyle = '#e1251b'
+    g.beginPath()
+    g.arc(16, 16, 15, 0, Math.PI * 2)
+    g.fill()
+    g.fillStyle = '#fff'
+    g.font = `bold ${text.length > 2 ? 12 : 18}px Segoe UI, sans-serif`
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText(text, 16, 17)
+    return c.toDataURL()
+  }
+
+  const ALL = ['overlay', 'menu-bar', 'notifications', 'shortcuts', 'full-access']
+  const granted = (list) => Object.fromEntries((list && list.length ? list : ALL).map((k) => [k, 'granted']))
+
+  contextBridge.exposeInMainWorld('stationDesktop', {
+    window: {
+      show: () => call('window.show'),
+      hide: () => call('window.hide'),
+      minimize: () => call('window.minimize'),
+      getBounds: () => call('window.getBounds'),
+      setBounds: (b) => call('window.setBounds', b),
+      place: (o) => call('window.place', o),
+      setOptions: (o) => call('window.setOptions', o),
+      setIgnoreMouseEvents: (ignore, o) => call('window.setIgnoreMouseEvents', ignore, o),
+    },
+    screen: { getAllDisplays: () => call('screen.getAllDisplays') },
+    // The installed app has every permission the page asks for.
+    permissions: {
+      state: async (name) => (name ? 'granted' : granted()),
+      request: async (list) => granted(list),
+      manage: async () => {},
+    },
+    notification: { show: (o) => call('notification.show', o) },
+    tray: {
+      set: (o = {}) => {
+        for (const id of trayIds) cbs.delete(id)
+        trayIds = []
+        const menu = (o.menu || []).map((m) => {
+          const id = typeof m.click === 'function' ? keep(m.click) : ''
+          if (id) trayIds.push(id)
+          return { label: String(m.label), id }
+        })
+        return call('tray.set', { icon: o.icon, title: o.title, toolTip: o.toolTip, menu })
+      },
+    },
+    globalShortcut: { register: (accel, fn) => call('globalShortcut.register', String(accel), keep(fn)) },
+    app: {
+      quit: () => call('app.quit'),
+      version: () => call('app.version'),
+      dock: {
+        setIcon: (dataUrl) => call('app.setIcon', dataUrl),
+        setBadge: (text) => call('app.setBadge', String(text || ''), text ? badge(String(text)) : ''),
+      },
+    },
+    fs: { readdir: (p) => call('fs.readdir', p) },
+    shell: {
+      showItemInFolder: (p) => call('shell.showItemInFolder', p),
+      openPath: (p) => call('shell.openPath', p),
+    },
+  })
+}
