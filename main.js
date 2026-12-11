@@ -9,7 +9,7 @@
 // artifact made inside Claude's desktop app: window modes (dashboard, pop-out chat, desktop bot),
 // tray icon and menu, notifications, Alt+Shift+S, and opening files in the shared FP-Marketing folder.
 
-const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, screen, shell, globalShortcut, ipcMain, session } = require('electron')
+const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, screen, shell, globalShortcut, ipcMain, session, dialog } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
@@ -407,6 +407,11 @@ handle('shell.openPath', async (p) => {
   return ''
 })
 handle('app.version', () => app.getVersion())
+// Shortcuts: pick any files to pin (Windows can't mix files and folders in one picker).
+handle('dialog.pick', async function () {
+  const r = await dialog.showOpenDialog(this.w, { title: 'Pin files to Shortcuts', properties: ['openFile', 'multiSelections'] })
+  return r.canceled ? [] : r.filePaths.slice(0, 24)
+})
 
 // ---------------------------------------------------------------- updates
 function startUpdates() {
