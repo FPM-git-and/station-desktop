@@ -109,6 +109,7 @@ if (location.origin === new URL(SITE).origin) {
       },
     },
     fs: { readdir: (p) => call('fs.readdir', p) },
+    dialog: { pick: () => call('dialog.pick') },
     shell: {
       showItemInFolder: (p) => call('shell.showItemInFolder', p),
       openPath: (p) => call('shell.openPath', p),
