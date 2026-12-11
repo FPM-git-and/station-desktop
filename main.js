@@ -179,6 +179,70 @@ function openChat() {
   chatWin = w
 }
 
+// ---------------------------------------------------------------- shortcuts bar
+// Shortcuts can leave the bot menu and float as a small bar of their own. Dropped near the left or right edge of a
+// screen it stands up (one under another); near the top or bottom it lies down (side by side). It snaps to that edge.
+const DECK_OPTS = { frame: false, transparent: true, resizable: false, hasShadow: false }
+const DECK_GAP = 8
+let deckWin = null
+let deckSnapAt = 0
+function deckEdge(b) {
+  const a = screen.getDisplayMatching(b).workArea
+  const d = {
+    left: b.x - a.x,
+    right: a.x + a.width - (b.x + b.width),
+    top: b.y - a.y,
+    bottom: a.y + a.height - (b.y + b.height),
+  }
+  return Object.keys(d).sort((p, q) => d[p] - d[q])[0]
+}
+// Keeps the bar flush with its edge, at the size the page asks for, and fully on that screen.
+function deckSnap(size) {
+  const w = deckWin
+  if (!w || w.isDestroyed()) return
+  const b = w.getBounds()
+  const a = screen.getDisplayMatching(b).workArea
+  const width = Math.max(40, Math.min(Math.round((size && size.width) || b.width), a.width - 2 * DECK_GAP))
+  const height = Math.max(40, Math.min(Math.round((size && size.height) || b.height), a.height - 2 * DECK_GAP))
+  const edge = state.deckEdge || 'right'
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi))
+  let x = clamp(b.x, a.x + DECK_GAP, a.x + a.width - width - DECK_GAP)
+  let y = clamp(b.y, a.y + DECK_GAP, a.y + a.height - height - DECK_GAP)
+  if (edge === 'left') x = a.x + DECK_GAP
+  if (edge === 'right') x = a.x + a.width - width - DECK_GAP
+  if (edge === 'top') y = a.y + DECK_GAP
+  if (edge === 'bottom') y = a.y + a.height - height - DECK_GAP
+  deckSnapAt = Date.now()
+  w.setBounds({ x, y, width, height })
+  saveState({ deckBounds: w.getBounds() })
+}
+function openDeck() {
+  if (deckWin && !deckWin.isDestroyed()) {
+    deckWin.showInactive()
+    return
+  }
+  const a = screen.getDisplayMatching(win ? win.getBounds() : screen.getPrimaryDisplay().bounds).workArea
+  const b = onScreen(state.deckBounds) || { x: a.x + a.width - 84 - DECK_GAP, y: a.y + Math.round(a.height / 3), width: 84, height: 300 }
+  const edge = state.deckEdge || 'right'
+  const pinned = state.deckPin !== false
+  const w = createWindow({ ...DECK_OPTS, alwaysOnTop: pinned }, b, true, `${START}deck.html?edge=${edge}&pin=${pinned ? 1 : 0}`)
+  w.on('moved', () => {
+    if (w.isDestroyed() || Date.now() - deckSnapAt < 400) return
+    const edge = deckEdge(w.getBounds())
+    const was = state.deckEdge || 'right'
+    const turned = (edge === 'left' || edge === 'right') !== (was === 'left' || was === 'right')
+    saveState({ deckEdge: edge })
+    // The page lays itself out for the new side and asks for its size; same side just snaps now.
+    if (turned) w.webContents.send('desk:deckEdge', edge)
+    else deckSnap()
+  })
+  w.on('closed', () => {
+    if (deckWin === w) deckWin = null
+  })
+  deckWin = w
+  saveState({ deckOpen: true })
+}
+
 function showWin() {
   if (!win || win.isDestroyed()) {
     win = createWindow(winOpts)
@@ -316,6 +380,22 @@ handle('window.close', function () {
 })
 handle('window.focusMain', () => showWin())
 handle('window.openChat', () => openChat())
+// The floating shortcuts bar.
+handle('deck.open', () => openDeck())
+handle('deck.close', () => {
+  saveState({ deckOpen: false })
+  if (deckWin && !deckWin.isDestroyed()) deckWin.close()
+})
+handle('deck.isOpen', () => !!(deckWin && !deckWin.isDestroyed()))
+handle('deck.edge', () => state.deckEdge || 'right')
+handle('deck.fit', function (size) {
+  if (this.w === deckWin) deckSnap(size)
+})
+handle('deck.pin', function (on) {
+  saveState({ deckPin: !!on })
+  if (deckWin && !deckWin.isDestroyed()) deckWin.setAlwaysOnTop(!!on, 'floating')
+  return !!on
+})
 handle('window.minimize', function () {
   this.w.minimize()
 })
@@ -464,5 +544,6 @@ app.whenReady().then(() => {
   }
   ensureTray()
   win = createWindow(winOpts, null, !process.argv.includes('--hidden'))
+  if (state.deckOpen) setTimeout(openDeck, 2500)
   startUpdates()
 })
