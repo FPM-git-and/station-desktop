@@ -105,6 +105,9 @@ function createWindow(opts, bounds, show = true, url = START) {
       sandbox: true,
       nodeIntegration: false,
       spellcheck: true,
+      // Keeps the compiled Station script on disk from the first load, so opening the app,
+      // switching between the dashboard and the desktop bot, and the pop-out chat start faster.
+      v8CacheOptions: 'bypassHeatCheck',
     },
   })
   w.setMenuBarVisibility(false)
