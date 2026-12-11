@@ -110,6 +110,19 @@ if (location.origin === new URL(SITE).origin) {
     },
     fs: { readdir: (p) => call('fs.readdir', p) },
     dialog: { pick: () => call('dialog.pick') },
+    // The floating shortcuts bar (its own small window).
+    deck: {
+      open: () => call('deck.open'),
+      close: () => call('deck.close'),
+      isOpen: () => call('deck.isOpen'),
+      edge: () => call('deck.edge'),
+      fit: (size) => call('deck.fit', { width: Number(size && size.width) || 0, height: Number(size && size.height) || 0 }),
+      pin: (on) => call('deck.pin', !!on),
+      onEdge: (fn) => {
+        ipcRenderer.removeAllListeners('desk:deckEdge')
+        ipcRenderer.on('desk:deckEdge', (_e, edge) => fn(String(edge)))
+      },
+    },
     shell: {
       showItemInFolder: (p) => call('shell.showItemInFolder', p),
       openPath: (p) => call('shell.openPath', p),
