@@ -4,6 +4,9 @@ The desktop app around the Station website (Electron). It holds no data and no p
 everything the team sees comes from the website after they sign in.
 
 - `main.js` makes the window, tray icon, notifications and Alt+Shift+S, and updates the app.
+  The desktop bot has its own see-through window (`?pop=bot`) that stays loaded: minimising The Station shows it,
+  bringing The Station back hides it, so nothing reloads or resizes (1.5.0). A downloaded update is offered in the
+  page and by the bot ("Restart now"), and a new website version can reload every window at once.
 - `preload.js` gives the Station page its desktop calls (`window.stationDesktop`).
 - `config.js` says which website the app opens.
 
