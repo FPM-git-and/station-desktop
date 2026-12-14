@@ -51,6 +51,12 @@ if (location.origin === new URL(SITE).origin) {
     return c.toDataURL()
   }
 
+  // One listener per event from the app; a page that registers again replaces the old one.
+  const on = (ch, fn) => {
+    ipcRenderer.removeAllListeners(ch)
+    if (typeof fn === 'function') ipcRenderer.on(ch, (_e, ...a) => fn(...a))
+  }
+
   const ALL = ['overlay', 'menu-bar', 'notifications', 'shortcuts', 'full-access']
   const granted = (list) => Object.fromEntries((list && list.length ? list : ALL).map((k) => [k, 'granted']))
 
@@ -59,7 +65,11 @@ if (location.origin === new URL(SITE).origin) {
       show: () => call('window.show'),
       hide: () => call('window.hide'),
       close: () => call('window.close'),
-      focusMain: () => call('window.focusMain'),
+      focusMain: (after) => call('window.focusMain', after ? String(after) : ''),
+      maximize: (on) => call('window.maximize', on),
+      isMaximized: () => call('window.isMaximized'),
+      onMaximize: (fn) => on('desk:max', (v) => fn(!!v)),
+      onAfter: (fn) => on('desk:after', (v) => fn(String(v || ''))),
       openChat: () => call('window.openChat'),
       minimize: () => call('window.minimize'),
       getBounds: () => call('window.getBounds'),
@@ -100,9 +110,22 @@ if (location.origin === new URL(SITE).origin) {
       },
     },
     globalShortcut: { register: (accel, fn) => call('globalShortcut.register', String(accel), keep(fn)) },
+    // The desktop bot's own window (1.5.0 and later): stays loaded, shown while The Station is minimised.
+    bot: {
+      auto: (v) => call('bot.auto', !!v),
+      show: (o) => call('bot.show', { hide: !!(o && o.hide) }),
+      hide: () => call('bot.hide'),
+      ready: () => call('bot.ready'),
+      shown: () => call('bot.shown'),
+      onShown: (fn) => on('desk:bot', (v) => fn(!!v)),
+    },
     app: {
       quit: () => call('app.quit'),
       version: () => call('app.version'),
+      update: () => call('app.update'),
+      onUpdate: (fn) => on('desk:update', (v) => fn(v)),
+      installUpdate: () => call('app.installUpdate'),
+      reloadAll: () => call('app.reloadAll'),
       dock: {
         setIcon: (dataUrl) => call('app.setIcon', dataUrl),
         setBadge: (text) => call('app.setBadge', String(text || ''), text ? badge(String(text)) : ''),

@@ -47,7 +47,8 @@ function saveState(patch) {
 // Starts as the frameless dashboard, which is what the page asks for in the installed app.
 const DEFAULT_OPTS = { frame: false, minWidth: 860, minHeight: 600 }
 let win = null
-let winOpts = state.opts || DEFAULT_OPTS
+// The main window is never the see-through bot window any more (the bot has its own window, below).
+let winOpts = state.opts && !state.opts.transparent ? state.opts : DEFAULT_OPTS
 let quitting = false
 let tray = null
 
@@ -115,6 +116,8 @@ function createWindow(opts, bounds, show = true, url = START) {
 
   w.once('ready-to-show', () => {
     if (show) {
+      // Opens maximised if it was maximised when it closed.
+      if (w === win && state.max && !transparent) w.maximize()
       w.show()
       w.focus()
     }
@@ -127,20 +130,29 @@ function createWindow(opts, bounds, show = true, url = START) {
     w.hide()
   })
   const keep = () => {
-    if (w === win && !w.isDestroyed() && !transparent && !w.isMinimized()) saveState({ bounds: w.getBounds() })
+    if (w === win && !w.isDestroyed() && !transparent && !w.isMinimized() && !w.isMaximized()) saveState({ bounds: w.getBounds() })
   }
   w.on('moved', keep)
   w.on('resized', keep)
+  // The desktop bot stands in for The Station while it is minimised, and steps aside when it comes back.
+  w.on('minimize', () => {
+    if (w === win && botAuto) showBot()
+  })
+  w.on('restore', () => w === win && hideBot())
+  w.on('show', () => w === win && !w.isMinimized() && hideBot())
+  w.on('focus', () => w === win && hideBot())
+  w.on('maximize', () => !w.isDestroyed() && w.webContents.send('desk:max', true))
+  w.on('unmaximize', () => !w.isDestroyed() && w.webContents.send('desk:max', false))
 
   // Links to other sites open in the normal browser. The Station's own pages stay in the app.
   w.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(https:|mailto:|msteams:)/i.test(url)) shell.openExternal(url)
+    if (/^(https?:|mailto:|msteams:)/i.test(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
   w.webContents.on('will-navigate', (e, url) => {
     if (isStation(url)) return
     e.preventDefault()
-    if (/^(https:|mailto:)/i.test(url)) shell.openExternal(url)
+    if (/^(https?:|mailto:)/i.test(url)) shell.openExternal(url)
   })
   // A new page registers its own shortcuts and menu again.
   w.webContents.on('did-navigate', () => {
@@ -241,6 +253,59 @@ function openDeck() {
   })
   deckWin = w
   saveState({ deckOpen: true })
+}
+
+// ---------------------------------------------------------------- desktop bot
+// The bot lives in its own see-through window that stays loaded in the background. Minimising The Station shows
+// it and bringing The Station back hides it: no reload, no second start-up, no window growing or shrinking.
+// The page turns this on with bot.auto(); older pages never do, and keep their own way of switching.
+const BOT_OPTS = { frame: false, transparent: true, alwaysOnTop: true, resizable: false, hasShadow: false }
+const BOT_SIZE = { width: 400, height: 720 }
+let botWin = null
+let botReady = false
+let botWant = false
+let botAuto = false
+const sendMain = (ch, ...a) => win && !win.isDestroyed() && win.webContents.send(ch, ...a)
+
+function botBounds() {
+  const ref = win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().bounds
+  const a = screen.getDisplayMatching(ref).workArea
+  return { x: a.x + a.width - BOT_SIZE.width - 8, y: a.y + a.height - BOT_SIZE.height - 8, ...BOT_SIZE }
+}
+function ensureBot() {
+  if (botWin && !botWin.isDestroyed()) return botWin
+  botReady = false
+  const w = createWindow(BOT_OPTS, botBounds(), false, START + '?pop=bot')
+  w.on('close', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    hideBot()
+  })
+  w.on('closed', () => {
+    if (botWin === w) {
+      botWin = null
+      botReady = false
+    }
+  })
+  // A reload (or the offline page) means the bot is not ready to be seen until the page says so again.
+  w.webContents.on('did-start-loading', () => {
+    if (botWin === w) botReady = false
+  })
+  botWin = w
+  return w
+}
+function showBot() {
+  const w = ensureBot()
+  botWant = true
+  if (!botReady) return
+  if (!w.isVisible()) w.showInactive()
+  w.setAlwaysOnTop(true, 'floating')
+  sendMain('desk:bot', true)
+}
+function hideBot() {
+  botWant = false
+  if (botWin && !botWin.isDestroyed() && botWin.isVisible()) botWin.hide()
+  sendMain('desk:bot', false)
 }
 
 function showWin() {
@@ -372,13 +437,55 @@ handle('window.show', function () {
   this.w.focus()
 })
 handle('window.hide', function () {
-  this.w.hide()
+  if (this.w === botWin) hideBot()
+  else this.w.hide()
 })
 handle('window.close', function () {
   if (this.main) this.w.hide()
   else this.w.close()
 })
-handle('window.focusMain', () => showWin())
+// From the bot: bring The Station back, and tell it what to open (a mission, a new brief, maximised...).
+handle('window.focusMain', function (after) {
+  hideBot()
+  showWin()
+  if (after && typeof after === 'string') sendMain('desk:after', after.slice(0, 200))
+})
+handle('window.maximize', function (on) {
+  const w = this.w
+  const want = on === undefined ? !w.isMaximized() : !!on
+  if (want) w.maximize()
+  else w.unmaximize()
+  if (w === win) saveState({ max: want })
+  return want
+})
+handle('window.isMaximized', function () {
+  return this.w.isMaximized()
+})
+// The desktop bot (see above).
+handle('bot.auto', function (on) {
+  if (!this.main) return false
+  botAuto = !!on
+  // Load the bot quietly in the background, so the first minimise is as quick as the rest.
+  if (botAuto) setTimeout(() => botAuto && ensureBot(), 5000)
+  return botAuto
+})
+handle('bot.show', function (o = {}) {
+  if (!this.main) return false
+  showBot()
+  // Close hides The Station completely (it keeps running in the tray); otherwise it minimises to the taskbar.
+  // Until the bot has loaded once, minimise, so there is always something to click.
+  if (o && o.hide && botReady) win.hide()
+  else win.minimize()
+  return true
+})
+handle('bot.hide', () => hideBot())
+handle('bot.ready', function () {
+  if (this.w !== botWin) return false
+  botReady = true
+  if (botWant) showBot()
+  return true
+})
+handle('bot.shown', () => !!(botWin && !botWin.isDestroyed() && botWin.isVisible()))
 handle('window.openChat', () => openChat())
 // The floating shortcuts bar.
 handle('deck.open', () => openDeck())
@@ -494,15 +601,36 @@ handle('dialog.pick', async function () {
 })
 
 // ---------------------------------------------------------------- updates
+// A downloaded update is offered in The Station and by the bot too ("Restart to update"), not only in a notification.
+let updateReady = null
+let autoUpdater = null
+const broadcast = (ch, ...a) => {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && isStation(w.webContents.getURL())) w.webContents.send(ch, ...a)
+}
+handle('app.update', () => updateReady)
+handle('app.installUpdate', () => {
+  if (!updateReady || !autoUpdater) return false
+  quitting = true
+  setImmediate(() => autoUpdater.quitAndInstall(true, true))
+  return true
+})
+// A new version of the Station website: reload every window at once, so they all match.
+handle('app.reloadAll', () => {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && isStation(w.webContents.getURL())) w.webContents.reloadIgnoringCache()
+  return true
+})
+
 function startUpdates() {
   if (!app.isPackaged) return
   let told = false
-  const { autoUpdater } = require('electron-updater')
+  autoUpdater = require('electron-updater').autoUpdater
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.on('update-downloaded', (info) => {
     if (told) return
     told = true
+    updateReady = { version: String(info.version || '') }
+    broadcast('desk:update', updateReady)
     const n = new Notification({
       title: 'The Station has an update',
       body: `Version ${info.version} is ready. It installs the next time The Station restarts. Click to restart now.`,
@@ -519,7 +647,7 @@ function startUpdates() {
   })
   const check = () => autoUpdater.checkForUpdates().catch(() => {})
   setTimeout(check, 15000)
-  setInterval(check, 4 * 60 * 60 * 1000)
+  setInterval(check, 60 * 60 * 1000)
 }
 
 // ---------------------------------------------------------------- start
