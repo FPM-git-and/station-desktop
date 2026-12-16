@@ -231,6 +231,7 @@ function deckSnap(size) {
 function openDeck() {
   if (deckWin && !deckWin.isDestroyed()) {
     deckWin.showInactive()
+    deckFront()
     return
   }
   const a = screen.getDisplayMatching(win ? win.getBounds() : screen.getPrimaryDisplay().bounds).workArea
@@ -238,6 +239,7 @@ function openDeck() {
   const edge = state.deckEdge || 'right'
   const pinned = state.deckPin !== false
   const w = createWindow({ ...DECK_OPTS, alwaysOnTop: pinned }, b, true, `${START}deck.html?edge=${edge}&pin=${pinned ? 1 : 0}`)
+  if (pinned) w.setAlwaysOnTop(true, 'screen-saver')
   w.on('moved', () => {
     if (w.isDestroyed() || Date.now() - deckSnapAt < 400) return
     const edge = deckEdge(w.getBounds())
@@ -248,12 +250,34 @@ function openDeck() {
     if (turned) w.webContents.send('desk:deckEdge', edge)
     else deckSnap()
   })
+  // Pinned means in front of every window, the bot included. Windows sometimes drops a window from the top
+  // (another always-on-top window appears, Show desktop, a full-screen app), so the bar puts itself back.
+  w.on('always-on-top-changed', (_e, on) => !on && deckFront())
+  w.on('blur', () => setTimeout(deckFront, 60))
+  w.on('minimize', () => {
+    if (state.deckPin === false) return
+    w.restore()
+    deckFront()
+  })
   w.on('closed', () => {
     if (deckWin === w) deckWin = null
   })
   deckWin = w
   saveState({ deckOpen: true })
 }
+// 'screen-saver' keeps the bar above the bot and the taskbar; 'floating' on Windows lets them cover it.
+function deckFront() {
+  const w = deckWin
+  if (!w || w.isDestroyed() || state.deckPin === false) return
+  if (w.isMinimized()) w.restore()
+  if (!w.isVisible()) w.showInactive()
+  w.setAlwaysOnTop(true, 'screen-saver')
+  w.moveTop()
+}
+// Backstop for the cases Windows does not report.
+setInterval(() => {
+  if (deckWin && !deckWin.isDestroyed() && state.deckPin !== false && !deckWin.isAlwaysOnTop()) deckFront()
+}, 3000)
 
 // ---------------------------------------------------------------- desktop bot
 // The bot lives in its own see-through window that stays loaded in the background. Minimising The Station shows
@@ -300,6 +324,7 @@ function showBot() {
   if (!botReady) return
   if (!w.isVisible()) w.showInactive()
   w.setAlwaysOnTop(true, 'floating')
+  deckFront()
   sendMain('desk:bot', true)
 }
 function hideBot() {
@@ -500,7 +525,10 @@ handle('deck.fit', function (size) {
 })
 handle('deck.pin', function (on) {
   saveState({ deckPin: !!on })
-  if (deckWin && !deckWin.isDestroyed()) deckWin.setAlwaysOnTop(!!on, 'floating')
+  if (deckWin && !deckWin.isDestroyed()) {
+    if (on) deckFront()
+    else deckWin.setAlwaysOnTop(false)
+  }
   return !!on
 })
 handle('window.minimize', function () {
@@ -652,6 +680,8 @@ function startUpdates() {
 
 // ---------------------------------------------------------------- start
 app.on('second-instance', showWin)
+// Another Station window coming forward (the dashboard, the pop-out chat) must not cover a pinned bar.
+app.on('browser-window-focus', (_e, w) => w !== deckWin && setTimeout(deckFront, 60))
 app.on('before-quit', () => {
   quitting = true
 })
