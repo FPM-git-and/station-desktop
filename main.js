@@ -106,6 +106,8 @@ function createWindow(opts, bounds, show = true, url = START) {
       sandbox: true,
       nodeIntegration: false,
       spellcheck: true,
+      // Turns on Chromium's built-in PDF viewer, so PDFs attached in the Station preview inside the app.
+      plugins: true,
       // Keeps the compiled Station script on disk from the first load, so opening the app,
       // switching between the dashboard and the desktop bot, and the pop-out chat start faster.
       v8CacheOptions: 'bypassHeatCheck',
