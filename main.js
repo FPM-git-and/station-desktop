@@ -118,6 +118,8 @@ function createWindow(opts, bounds, show = true, url = START) {
     if (show) {
       // Opens maximised if it was maximised when it closed.
       if (w === win && state.max && !transparent) w.maximize()
+      // The Shortcuts bar comes up without taking the keyboard from what you are doing.
+      if (opts.inactive) return w.showInactive()
       w.show()
       w.focus()
     }
@@ -141,8 +143,28 @@ function createWindow(opts, bounds, show = true, url = START) {
   w.on('restore', () => w === win && hideBot())
   w.on('show', () => w === win && !w.isMinimized() && hideBot())
   w.on('focus', () => w === win && hideBot())
-  w.on('maximize', () => !w.isDestroyed() && w.webContents.send('desk:max', true))
-  w.on('unmaximize', () => !w.isDestroyed() && w.webContents.send('desk:max', false))
+  // Remembered however it was maximised (the page's button, Win+Up, Aero Snap, dragging it off the top).
+  w.on('maximize', () => {
+    if (w === win) saveState({ max: true })
+    if (!w.isDestroyed()) w.webContents.send('desk:max', true)
+  })
+  w.on('unmaximize', () => {
+    if (w === win) saveState({ max: false })
+    if (!w.isDestroyed()) w.webContents.send('desk:max', false)
+  })
+  // Windows shutting down or signing out: let the windows close instead of hiding them in the tray.
+  w.on('query-session-end', () => {
+    quitting = true
+  })
+  w.on('session-end', () => {
+    quitting = true
+  })
+  // A crashed page is loaded again instead of staying blank (the tray menu needs a live page too).
+  w.webContents.on('render-process-gone', (_e, d) => {
+    if (quitting || w.isDestroyed() || d.reason === 'clean-exit') return
+    if (w === botWin) botReady = false
+    setTimeout(() => !w.isDestroyed() && w.webContents.reload(), 1000)
+  })
 
   // Links to other sites open in the normal browser. The Station's own pages stay in the app.
   w.webContents.setWindowOpenHandler(({ url }) => {
@@ -238,7 +260,7 @@ function openDeck() {
   const b = onScreen(state.deckBounds) || { x: a.x + a.width - 84 - DECK_GAP, y: a.y + Math.round(a.height / 3), width: 84, height: 300 }
   const edge = state.deckEdge || 'right'
   const pinned = state.deckPin !== false
-  const w = createWindow({ ...DECK_OPTS, alwaysOnTop: pinned }, b, true, `${START}deck.html?edge=${edge}&pin=${pinned ? 1 : 0}`)
+  const w = createWindow({ ...DECK_OPTS, alwaysOnTop: pinned, inactive: true }, b, true, `${START}deck.html?edge=${edge}&pin=${pinned ? 1 : 0}`)
   if (pinned) w.setAlwaysOnTop(true, 'screen-saver')
   w.on('moved', () => {
     if (w.isDestroyed() || Date.now() - deckSnapAt < 400) return
@@ -261,6 +283,8 @@ function openDeck() {
   })
   w.on('closed', () => {
     if (deckWin === w) deckWin = null
+    // Closed some other way than its own close button (Alt+F4): don't bring it back next time.
+    if (!quitting) saveState({ deckOpen: false })
   })
   deckWin = w
   saveState({ deckOpen: true })
@@ -289,7 +313,6 @@ let botWin = null
 let botReady = false
 let botWant = false
 let botAuto = false
-const sendMain = (ch, ...a) => win && !win.isDestroyed() && win.webContents.send(ch, ...a)
 
 function botBounds() {
   const ref = win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().bounds
@@ -322,15 +345,20 @@ function showBot() {
   const w = ensureBot()
   botWant = true
   if (!botReady) return
-  if (!w.isVisible()) w.showInactive()
+  if (!w.isVisible()) {
+    // The Station may have moved to another screen (or a screen was unplugged) since the bot was placed.
+    const nb = botBounds()
+    if (screen.getDisplayMatching(w.getBounds()).id !== screen.getDisplayMatching(nb).id) w.setBounds(nb)
+    w.showInactive()
+  }
   w.setAlwaysOnTop(true, 'floating')
   deckFront()
-  sendMain('desk:bot', true)
+  send('desk:bot', true)
 }
 function hideBot() {
   botWant = false
   if (botWin && !botWin.isDestroyed() && botWin.isVisible()) botWin.hide()
-  sendMain('desk:bot', false)
+  send('desk:bot', false)
 }
 
 function showWin() {
@@ -339,6 +367,7 @@ function showWin() {
     return
   }
   if (win.isMinimized()) win.restore()
+  if (!win.isVisible() && state.max && !win.isMaximized()) win.maximize()
   win.show()
   win.focus()
 }
@@ -393,9 +422,15 @@ function place(o = {}, w = win) {
 }
 
 // ---------------------------------------------------------------- files
-const home = (p) => path.resolve(String(p || '').replace(/^~(?=$|[\\/])/, os.homedir()))
-// Same rule as the page: The Station opens documents and folders, never programs or macros.
-const RISKY = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|cpl|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|reg|jar|dll|docm|xlsm|pptm|dotm|xltm|potm)$/i
+// Absolute paths (or ~) only: a relative path would resolve against the app's start folder (System32 at login).
+const home = (p) => {
+  const s = String(p || '').replace(/^~(?=$|[\\/])/, os.homedir())
+  if (!path.isAbsolute(s)) throw new Error('The Station only opens full paths.')
+  return path.resolve(s)
+}
+// The page has the same rule (deck.js), but this is the one that counts: The Station opens documents and
+// folders, never programs, macros, or files that can start one (shortcuts, disk images, installers).
+const RISKY = /\.(exe|msi|msp|msix|msixbundle|appx|appxbundle|appref-ms|application|bat|cmd|com|scr|pif|cpl|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|inf|reg|jar|dll|sys|chm|settingcontent-ms|library-ms|search-ms|iso|img|vhd|vhdx|docm|xlsm|xlam|pptm|ppam|dotm|xltm|potm|sldm)$/i
 
 async function readdir(p) {
   const dir = home(p)
@@ -418,11 +453,14 @@ async function readdir(p) {
 }
 
 // ---------------------------------------------------------------- tray
+// Whether the main window's page is there to answer its menu items (not offline, reloading or crashed).
+const pageLive = () => !!(win && !win.isDestroyed() && !win.webContents.isCrashed() && !win.webContents.isLoading() && isStation(win.webContents.getURL()))
 function trayMenu(items) {
   const base = items && items.length ? items : [{ label: 'Open The Station', id: '' }]
   const template = base.map((m) => ({
     label: m.label,
-    click: () => (m.id ? send('desk:cb', m.id) : showWin()),
+    // When the page can't answer, Quit still quits and everything else opens The Station.
+    click: () => (m.id && pageLive() ? send('desk:cb', m.id) : /quit/i.test(m.label) ? quit() : showWin()),
   }))
   if (!base.some((m) => /quit/i.test(m.label))) template.push({ type: 'separator' }, { label: 'Quit The Station', click: quit })
   return Menu.buildFromTemplate(template)
@@ -473,7 +511,7 @@ handle('window.close', function () {
 handle('window.focusMain', function (after) {
   hideBot()
   showWin()
-  if (after && typeof after === 'string') sendMain('desk:after', after.slice(0, 200))
+  if (after && typeof after === 'string') send('desk:after', after.slice(0, 200))
 })
 handle('window.maximize', function (on) {
   const w = this.w
@@ -542,6 +580,8 @@ handle('window.setBounds', function (b) {
   const cur = win.getBounds()
   const nb = { ...cur }
   for (const k of ['x', 'y', 'width', 'height']) if (Number.isFinite(b && b[k])) nb[k] = Math.round(b[k])
+  // The pop-out chat restores a size the page remembered: never onto a screen that is no longer there.
+  if (win === chatWin && !onScreen(nb)) return cur
   win.setBounds(nb)
   return win.getBounds()
 })
@@ -565,6 +605,17 @@ handle('screen.getAllDisplays', () => {
   }))
 })
 
+// A notification that is garbage-collected stops reporting clicks and replies (a reply from the Action Center can
+// come minutes later), so each one is kept until it is used or closed. The newest 50 at most.
+const NOTES = new Set()
+function keepNote(n) {
+  NOTES.add(n)
+  if (NOTES.size > 50) NOTES.delete(NOTES.values().next().value)
+  const drop = () => NOTES.delete(n)
+  n.on('close', drop)
+  n.on('click', drop)
+  n.on('reply', drop)
+}
 handle('notification.show', function (o = {}) {
   if (!this.main || !Notification.isSupported()) return false
   const n = new Notification({
@@ -572,6 +623,7 @@ handle('notification.show', function (o = {}) {
     // Chat messages can be answered straight from the Windows notification.
     ...(o.replyId ? { hasReply: true, replyPlaceholder: String(o.replyPlaceholder || 'Reply') } : {}),
   })
+  keepNote(n)
   n.on('click', showWin)
   if (o.replyId) n.on('reply', (e, legacy) => {
     const text = String((e && e.reply) || legacy || '').slice(0, 4000)
@@ -655,15 +707,16 @@ function startUpdates() {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.on('update-downloaded', (info) => {
-    if (told) return
-    told = true
     updateReady = { version: String(info.version || '') }
     broadcast('desk:update', updateReady)
+    if (told) return
+    told = true
     const n = new Notification({
       title: 'The Station has an update',
       body: `Version ${info.version} is ready. It installs the next time The Station restarts. Click to restart now.`,
       icon: ICON,
     })
+    keepNote(n)
     n.on('click', () => {
       quitting = true
       autoUpdater.quitAndInstall(true, true)
