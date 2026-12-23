@@ -135,6 +135,12 @@ if (location.origin === new URL(SITE).origin) {
     },
     fs: { readdir: (p) => call('fs.readdir', p) },
     dialog: { pick: () => call('dialog.pick') },
+    // My list in its own small window (1.7.0 and later).
+    list: {
+      open: () => call('list.open'),
+      close: () => call('list.close'),
+      pin: (on) => call('list.pin', !!on),
+    },
     // The floating shortcuts bar (its own small window).
     deck: {
       open: () => call('deck.open'),

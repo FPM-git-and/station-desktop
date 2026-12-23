@@ -215,6 +215,33 @@ function openChat() {
   chatWin = w
 }
 
+// ---------------------------------------------------------------- My list
+// Your private list can leave the bot menu and stay on the screen in its own small window, like the chat.
+// It comes back where it was the next time the app starts, unless you closed it.
+const LIST_OPTS = { frame: false, minWidth: 280, minHeight: 240 }
+let listWin = null
+function openList() {
+  if (listWin && !listWin.isDestroyed()) {
+    if (listWin.isMinimized()) listWin.restore()
+    listWin.show()
+    listWin.focus()
+    return
+  }
+  const a = screen.getDisplayMatching(win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().bounds).workArea
+  const b = onScreen(state.listBounds) || { x: a.x + a.width - 340 - 16, y: a.y + 72, width: 340, height: 480 }
+  const w = createWindow({ ...LIST_OPTS, alwaysOnTop: state.listPin !== false }, b, true, START + '?pop=list')
+  const keep = () => !w.isDestroyed() && !w.isMinimized() && !w.isMaximized() && saveState({ listBounds: w.getBounds() })
+  w.on('moved', keep)
+  w.on('resized', keep)
+  w.on('close', keep)
+  w.on('closed', () => {
+    if (listWin === w) listWin = null
+    if (!quitting) saveState({ listOpen: false })
+  })
+  listWin = w
+  saveState({ listOpen: true })
+}
+
 // ---------------------------------------------------------------- shortcuts bar
 // Shortcuts can leave the bot menu and float as a small bar of their own. Dropped near the left or right edge of a
 // screen it stands up (one under another); near the top or bottom it lies down (side by side). It snaps to that edge.
@@ -428,7 +455,8 @@ function showWin() {
 // for a new one at the same place. The page expects that and calls this again on its next load.
 function setOptions(o, w) {
   if (w !== win) {
-    // The pop-out chat only changes whether it stays in front.
+    // The pop-out chat only changes whether it stays in front. My list has its own call for that (list.pin).
+    if (w === listWin) return { applied: 'now', reloading: false }
     w.setAlwaysOnTop(!!o.alwaysOnTop, 'floating')
     saveState({ chatPin: !!o.alwaysOnTop })
     return { applied: 'now', reloading: false }
@@ -602,6 +630,16 @@ handle('bot.ready', function () {
 })
 handle('bot.shown', () => !!(botWin && !botWin.isDestroyed() && botWin.isVisible()))
 handle('window.openChat', () => openChat())
+// My list in its own window.
+handle('list.open', () => openList())
+handle('list.close', () => {
+  if (listWin && !listWin.isDestroyed()) listWin.close()
+})
+handle('list.pin', (on) => {
+  saveState({ listPin: !!on })
+  if (listWin && !listWin.isDestroyed()) listWin.setAlwaysOnTop(!!on, 'floating')
+  return !!on
+})
 // The floating shortcuts bar.
 handle('deck.open', () => openDeck())
 handle('deck.close', () => {
@@ -813,5 +851,6 @@ app.whenReady().then(() => {
   ensureTray()
   win = createWindow(winOpts, null, !process.argv.includes('--hidden'))
   if (state.deckOpen) setTimeout(openDeck, 2500)
+  if (state.listOpen) setTimeout(openList, 3000)
   startUpdates()
 })
