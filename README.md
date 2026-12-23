@@ -7,6 +7,8 @@ everything the team sees comes from the website after they sign in.
   The desktop bot has its own see-through window (`?pop=bot`) that stays loaded: minimising The Station shows it,
   bringing The Station back hides it, so nothing reloads or resizes (1.5.0). A downloaded update is offered in the
   page and by the bot ("Restart now"), and a new website version can reload every window at once.
+  A teammate's bot gesture plays in a see-through window in front of everything (1.6.0): it lets clicks through,
+  never takes the keyboard, and is left out of screen sharing.
 - `preload.js` gives the Station page its desktop calls (`window.stationDesktop`).
 - `config.js` says which website the app opens.
 

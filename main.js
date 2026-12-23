@@ -305,6 +305,56 @@ setInterval(() => {
   if (deckWin && !deckWin.isDestroyed() && state.deckPin !== false && !deckWin.isAlwaysOnTop()) deckFront()
 }, 3000)
 
+// ---------------------------------------------------------------- bot gestures
+// A teammate sent their bot over: it comes out of a cut in the screen, makes a gesture and goes back in. It plays in its
+// own see-through window in front of everything, on the screen you are using. The window never takes the keyboard, lets
+// clicks through, and is left out of screenshots and screen sharing, so nobody else sees it in a call. The page
+// (gesture.html) closes it when the show is over. The numbers match BotGestures.place in the website's gestures.js.
+let gestWin = null
+function gestureBounds(a) {
+  const k = Math.max(0.8, Math.min(1.6, (0.95 * a.width) / 1600))
+  return { x: Math.round(a.x + a.width * 0.75 - 420 * k), y: Math.round(a.y + a.height - 315 * k), width: Math.round(490 * k), height: Math.round(315 * k) }
+}
+function openGesture() {
+  if (gestWin && !gestWin.isDestroyed()) gestWin.destroy()
+  const w = new BrowserWindow({
+    ...gestureBounds(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    title: 'Bot gesture',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
+  })
+  gestWin = w
+  w.setIgnoreMouseEvents(true)
+  w.setContentProtection(true)
+  w.setAlwaysOnTop(true, 'screen-saver')
+  const gone = () => !w.isDestroyed() && w.destroy()
+  // Whatever happens to the page, nothing is left on the screen.
+  const late = setTimeout(gone, 30000)
+  w.on('closed', () => {
+    clearTimeout(late)
+    if (gestWin === w) gestWin = null
+  })
+  w.webContents.on('did-fail-load', gone)
+  w.webContents.on('render-process-gone', gone)
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  w.webContents.on('will-navigate', (e) => e.preventDefault())
+  w.once('ready-to-show', () => {
+    if (w.isDestroyed()) return
+    w.showInactive()
+    w.moveTop()
+  })
+  w.loadURL(START + 'gesture.html')
+}
+
 // ---------------------------------------------------------------- desktop bot
 // The bot lives in its own see-through window that stays loaded in the background. Minimising The Station shows
 // it and bringing The Station back hides it: no reload, no second start-up, no window growing or shrinking.
@@ -559,6 +609,11 @@ handle('deck.close', () => {
   if (deckWin && !deckWin.isDestroyed()) deckWin.close()
 })
 handle('deck.isOpen', () => !!(deckWin && !deckWin.isDestroyed()))
+handle('gesture.open', function () {
+  if (!this.main) return false
+  openGesture()
+  return true
+})
 handle('deck.edge', () => state.deckEdge || 'right')
 handle('deck.fit', function (size) {
   if (this.w === deckWin) deckSnap(size)

@@ -119,6 +119,8 @@ if (location.origin === new URL(SITE).origin) {
       shown: () => call('bot.shown'),
       onShown: (fn) => on('desk:bot', (v) => fn(!!v)),
     },
+    // A teammate's bot making a gesture, in front of every window (1.6.0 and later).
+    gesture: { open: () => call('gesture.open') },
     app: {
       quit: () => call('app.quit'),
       version: () => call('app.version'),
